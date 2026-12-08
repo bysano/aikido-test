@@ -33,7 +33,9 @@ jobs:
             --gating-mode release --fail-on low \
             --gating-result-output "$report/issues.json" > "$report/scanner.log" 2>&1 || rc=$?
           if [ -s "$report/issues.json" ]; then
-            jq -r '.. | objects | select(.severity?) | [.severity, (.type // .issue_type // ""), (.file_path // .filename // "")] | map(tostring) | @tsv' "$report/issues.json"
+            jq -r '"Open issues: \(.open_issues_found)", (.issue_details[]? | "[\(.aikido_severity)] \(.summary)"), (.issue_links[]?)' "$report/issues.json"
+          elif [ "$rc" -ne 0 ]; then
+            echo "Scanner failed before producing a findings report."
           fi
           echo "Aikido release gate (low and above), exit code: $rc"
           exit "$rc"
