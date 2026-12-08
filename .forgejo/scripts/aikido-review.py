@@ -1,22 +1,31 @@
 """Publish Aikido findings on lines added by this PR."""
+from http.client import HTTPConnection
 import json
 import os
 import re
 import subprocess
 from pathlib import Path
-from urllib.request import Request, urlopen
 
 env = os.environ
-url = f"{env['GITHUB_SERVER_URL']}/api/v1/repos/{env['GITHUB_REPOSITORY']}/pulls/{env['PR']}"
+pr = env["PR"]
+if not re.fullmatch(r"[1-9][0-9]*", pr):
+    raise ValueError("Invalid pull request number")
+review_path = f"/api/v1/repos/adminalex/nodejs-test/pulls/{pr}"
 
 
 def api(path, payload=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = Request(url + path, data=data, headers={
-        "Authorization": "token " + env["TOKEN"], "Content-Type": "application/json",
-    })
-    with urlopen(request, timeout=30) as response:
-        return json.load(response)
+    headers = {"Authorization": "token " + env["TOKEN"], "Content-Type": "application/json"}
+    connection = HTTPConnection("127.0.0.1", 3000, timeout=30)
+    try:
+        connection.request("POST" if data is not None else "GET", review_path + path,
+                           body=data, headers=headers)
+        with connection.getresponse() as response:
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"Forgejo API returned HTTP {response.status}")
+            return json.load(response)
+    finally:
+        connection.close()
 
 
 diff = subprocess.check_output([
@@ -38,6 +47,8 @@ for line in diff.splitlines():
 
 report = json.loads(Path("issues.json").read_text())
 issues = report["issue_details"] if report["new_issues_found"] else []
+report_url = report.get("diff_url", "")
+links = [f"[Отчёт Aikido по этому PR]({report_url})"] if report_url.startswith("https://app.aikido.dev/") else []
 groups = {}
 general = []
 for issue in issues:
@@ -60,7 +71,7 @@ head = env["HEAD_SHA"]
 marker = f"<!-- aikido-review:{head} -->"
 if api("")["head"]["sha"] == head and not any(marker in (r.get("body") or "") for r in api("/reviews")):
     body = f"{marker}\nAikido · findings introduced by this PR: {len(issues)}"
-    api("/reviews", {"commit_id": head, "event": "COMMENT", "body": "\n\n".join([body] + general),
-                     "comments": [{"path": p, "new_position": n, "body": "\n\n".join(messages)}
+    api("/reviews", {"commit_id": head, "event": "COMMENT", "body": "\n\n".join([body] + general + links),
+                     "comments": [{"path": p, "new_position": n, "body": "\n\n".join(messages + links)}
                                   for (p, n), messages in groups.items()]})
     print(f"Published {len(groups)} inline comments and {len(general)} unanchored findings.")
