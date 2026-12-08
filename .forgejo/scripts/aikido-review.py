@@ -37,14 +37,14 @@ for line in diff.splitlines():
         line_number += 1
 
 report = json.loads(Path("issues.json").read_text())
-issues = report["issue_details"] if report.get("open_issues_found") else []
+issues = report["issue_details"] if report["new_issues_found"] else []
 groups = {}
 general = []
 for issue in issues:
-    summary = issue["summary"]
-    message = f"**{issue['aikido_severity']}** · {summary}"
-    location = re.search(r" in (.+?) on line (\d+)\b", summary)
-    anchor = (location[1], int(location[2])) if location else None
+    summary = issue.get("description") or issue.get("summary") or "See Aikido report"
+    label = issue.get("severity") or issue.get("source") or "Aikido"
+    message = f"**{label}** · {summary}"
+    anchor = (issue.get("file"), issue.get("start_line"))
     if anchor not in added:
         package = re.search(r"\bCVE-[\d-]+ in ([\w@./-]+)$", summary)
         matches = [key for key, content in added.items()
