@@ -1,0 +1,39 @@
+name: Aikido Security
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: aikido-mac
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the pushed commit
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          auth=$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --quiet --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
+      - name: Scan and report Aikido findings
+        env:
+          AIKIDO_API_KEY: ${{ secrets.AIKIDO_API_KEY }}
+        run: |
+          set -eu
+          report=$(mktemp -d)
+          trap 'rm -rf "$report"' EXIT
+          rc=0
+          /usr/local/bin/aikido-local-scanner scan . \
+            --repositoryname nodejs-test --branchname main \
+            --gating-mode release --fail-on low \
+            --gating-result-output "$report/issues.json" > "$report/scanner.log" 2>&1 || rc=$?
+          if [ -s "$report/issues.json" ]; then
+            jq -r '.. | objects | select(.severity?) | [.severity, (.type // .issue_type // ""), (.file_path // .filename // "")] | map(tostring) | @tsv' "$report/issues.json"
+          fi
+          echo "Aikido release gate (low and above), exit code: $rc"
+          exit "$rc"
