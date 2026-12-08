@@ -38,6 +38,8 @@ for line in diff.splitlines():
 
 report = json.loads(Path("issues.json").read_text())
 issues = report["issue_details"] if report["new_issues_found"] else []
+report_url = report.get("diff_url", "")
+links = [f"[Отчёт Aikido по этому PR]({report_url})"] if report_url.startswith("https://app.aikido.dev/") else []
 groups = {}
 general = []
 for issue in issues:
@@ -60,7 +62,7 @@ head = env["HEAD_SHA"]
 marker = f"<!-- aikido-review:{head} -->"
 if api("")["head"]["sha"] == head and not any(marker in (r.get("body") or "") for r in api("/reviews")):
     body = f"{marker}\nAikido · findings introduced by this PR: {len(issues)}"
-    api("/reviews", {"commit_id": head, "event": "COMMENT", "body": "\n\n".join([body] + general),
-                     "comments": [{"path": p, "new_position": n, "body": "\n\n".join(messages)}
+    api("/reviews", {"commit_id": head, "event": "COMMENT", "body": "\n\n".join([body] + general + links),
+                     "comments": [{"path": p, "new_position": n, "body": "\n\n".join(messages + links)}
                                   for (p, n), messages in groups.items()]})
     print(f"Published {len(groups)} inline comments and {len(general)} unanchored findings.")
