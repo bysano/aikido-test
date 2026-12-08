@@ -1,0 +1,66 @@
+"""Publish Aikido findings on lines added by this PR."""
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+env = os.environ
+url = f"{env['GITHUB_SERVER_URL']}/api/v1/repos/{env['GITHUB_REPOSITORY']}/pulls/{env['PR']}"
+
+
+def api(path, payload=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    request = Request(url + path, data=data, headers={
+        "Authorization": "token " + env["TOKEN"], "Content-Type": "application/json",
+    })
+    with urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+diff = subprocess.check_output([
+    "git", "-C", "source", "diff", "--no-ext-diff", "--no-color", "--unified=0",
+    env["BASE"] + "..." + env["HEAD_SHA"],
+], text=True, errors="replace")
+added = {}
+path = None
+for line in diff.splitlines():
+    if line.startswith("diff --git "):
+        path = None
+    elif path is None and line.startswith("+++ b/"):
+        path = line[6:]
+    elif path and line.startswith("@@"):
+        line_number = int(re.match(r"@@ -[\d,]+ \+(\d+)", line)[1])
+    elif path and line.startswith("+"):
+        added[(path, line_number)] = line[1:]
+        line_number += 1
+
+report = json.loads(Path("issues.json").read_text())
+issues = report["issue_details"] if report.get("open_issues_found") else []
+groups = {}
+general = []
+for issue in issues:
+    summary = issue["summary"]
+    message = f"**{issue['aikido_severity']}** · {summary}"
+    location = re.search(r" in (.+?) on line (\d+)\b", summary)
+    anchor = (location[1], int(location[2])) if location else None
+    if anchor not in added:
+        package = re.search(r"\bCVE-[\d-]+ in ([\w@./-]+)$", summary)
+        matches = [key for key, content in added.items()
+                   if package and Path(key[0]).name == "package.json"
+                   and re.match(r'^\s*' + re.escape(json.dumps(package[1])) + r'\s*:', content)]
+        anchor = matches[0] if len(matches) == 1 else None
+    if anchor in added:
+        groups.setdefault(anchor, []).append(message)
+    else:
+        general.append(message)
+
+head = env["HEAD_SHA"]
+marker = f"<!-- aikido-review:{head} -->"
+if api("")["head"]["sha"] == head and not any(marker in (r.get("body") or "") for r in api("/reviews")):
+    body = f"{marker}\nAikido · findings introduced by this PR: {len(issues)}"
+    api("/reviews", {"commit_id": head, "event": "COMMENT", "body": "\n\n".join([body] + general),
+                     "comments": [{"path": p, "new_position": n, "body": "\n\n".join(messages)}
+                                  for (p, n), messages in groups.items()]})
+    print(f"Published {len(groups)} inline comments and {len(general)} unanchored findings.")

@@ -1,0 +1,42 @@
+name: Aikido PR review
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+jobs:
+  review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: aikido-mac
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Fetch commits and trusted reviewer
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q source
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git -C source fetch -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$BASE" "$HEAD_SHA"
+          git -C source show "$BASE:.forgejo/scripts/aikido-review.py" > reviewer.py
+          git -C source checkout -q --detach "$HEAD_SHA"
+      - name: Scan changes and publish review
+        env:
+          AIKIDO_API_KEY: ${{ secrets.AIKIDO_API_KEY }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          rc=0
+          /usr/local/bin/aikido-local-scanner scan source --repositoryname nodejs-test \
+            --branchname "$BRANCH" --gating-mode pr --base-commit-id "$BASE" \
+            --head-commit-id "$HEAD_SHA" --fail-on low --gating-result-output "$PWD/issues.json" || rc=$?
+          test -s issues.json || exit 1
+          /usr/bin/python3 -I reviewer.py
+          exit "$rc"
